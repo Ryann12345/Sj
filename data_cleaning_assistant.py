@@ -196,41 +196,68 @@ class StyledCard(QFrame):
 
 
 class StatCard(QFrame):
-    def __init__(self, label: str, value: str = '0', color: str = '#2196F3', parent: Optional[QWidget] = None):
+    def __init__(self, label: str, value: str = '0', color: str = '#2196F3', description: str = '', parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setFrameShape(QFrame.StyledPanel)
         self.setStyleSheet(f"""
             StatCard {{
                 background-color: #FAFAFA;
                 border: 1px solid #E0E0E0;
-                border-radius: 6px;
-                border-left: 4px solid {color};
+                border-radius: 8px;
+                border-left: 5px solid {color};
             }}
         """)
-        self.setMinimumHeight(60)
+        self.setMinimumHeight(80)
+        self.setMinimumWidth(180)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(6)
+
+        top_layout = QHBoxLayout()
+        top_layout.setSpacing(12)
 
         self._value_label = QLabel(value)
         self._value_label.setStyleSheet(f"""
             QLabel {{
-                font-size: 20px;
+                font-size: 24px;
                 font-weight: bold;
                 color: {color};
+                min-width: 60px;
             }}
         """)
-        layout.addWidget(self._value_label)
+        self._value_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        top_layout.addWidget(self._value_label)
+
+        label_layout = QVBoxLayout()
+        label_layout.setSpacing(2)
 
         self._label = QLabel(label)
         self._label.setStyleSheet("""
             QLabel {
-                font-size: 12px;
-                color: #757575;
+                font-size: 13px;
+                font-weight: 600;
+                color: #424242;
             }
         """)
-        layout.addWidget(self._label)
+        label_layout.addWidget(self._label)
+
+        if description:
+            self._desc_label = QLabel(description)
+            self._desc_label.setStyleSheet("""
+                QLabel {
+                    font-size: 11px;
+                    color: #9E9E9E;
+                }
+            """)
+            self._desc_label.setWordWrap(True)
+            label_layout.addWidget(self._desc_label)
+        else:
+            self._desc_label = None
+
+        top_layout.addLayout(label_layout, stretch=1)
+        layout.addLayout(top_layout)
 
     def set_value(self, value: str):
         self._value_label.setText(value)
@@ -379,7 +406,7 @@ class DataCleaningAssistant(QMainWindow):
         right_panel = self._create_right_panel()
         content_splitter.addWidget(right_panel)
 
-        content_splitter.setSizes([300, 700, 350])
+        content_splitter.setSizes([300, 650, 420])
         main_layout.addWidget(content_splitter, stretch=1)
 
         bottom_panel = self._create_bottom_panel()
@@ -552,29 +579,45 @@ class DataCleaningAssistant(QMainWindow):
 
     def _create_right_panel(self) -> QWidget:
         panel = QWidget()
+        panel.setMinimumWidth(380)
+        panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(18)
 
         overview_card = StyledCard('📈 数据概况')
         overview_layout = QVBoxLayout()
-        overview_layout.setSpacing(8)
+        overview_layout.setSpacing(10)
 
-        row1_layout = QHBoxLayout()
-        self._stat_rows = StatCard('总行数', '0', '#2196F3')
-        self._stat_cols = StatCard('总列数', '0', '#4CAF50')
-        row1_layout.addWidget(self._stat_rows)
-        row1_layout.addWidget(self._stat_cols)
-        overview_layout.addLayout(row1_layout)
+        self._stat_rows = StatCard(
+            '总行数', '0', '#2196F3',
+            '数据文件中的记录总数'
+        )
+        overview_layout.addWidget(self._stat_rows)
 
-        row2_layout = QHBoxLayout()
-        self._stat_missing = StatCard('缺失值数量', '0', '#FF5722')
-        self._stat_duplicates = StatCard('重复行数量', '0', '#FF9800')
-        row2_layout.addWidget(self._stat_missing)
-        row2_layout.addWidget(self._stat_duplicates)
-        overview_layout.addLayout(row2_layout)
+        self._stat_cols = StatCard(
+            '总列数', '0', '#4CAF50',
+            '数据包含的字段数量'
+        )
+        overview_layout.addWidget(self._stat_cols)
 
-        self._stat_anomalies = StatCard('异常值数量', '0', '#E91E63')
+        self._stat_missing = StatCard(
+            '缺失值数量', '0', '#FF5722',
+            '空单元格或未填写的值'
+        )
+        overview_layout.addWidget(self._stat_missing)
+
+        self._stat_duplicates = StatCard(
+            '重复行数量', '0', '#FF9800',
+            '完全相同的数据行'
+        )
+        overview_layout.addWidget(self._stat_duplicates)
+
+        self._stat_anomalies = StatCard(
+            '异常值数量', '0', '#E91E63',
+            '负金额、超龄、超分等异常'
+        )
         overview_layout.addWidget(self._stat_anomalies)
 
         overview_card.add_layout(overview_layout)
@@ -584,12 +627,14 @@ class DataCleaningAssistant(QMainWindow):
         self._detail_text = QLabel('导入数据后显示详细统计信息...')
         self._detail_text.setStyleSheet("""
             QLabel {
-                font-size: 11px;
+                font-size: 12px;
                 color: #616161;
-                line-height: 1.6;
+                line-height: 1.8;
+                padding: 8px;
             }
         """)
         self._detail_text.setWordWrap(True)
+        self._detail_text.setMinimumHeight(100)
         detail_card.add_widget(self._detail_text)
         layout.addWidget(detail_card)
 
@@ -600,7 +645,7 @@ class DataCleaningAssistant(QMainWindow):
 
         legend_card = StyledCard('🔍 图例说明')
         legend_layout = QVBoxLayout()
-        legend_layout.setSpacing(6)
+        legend_layout.setSpacing(8)
 
         legend_items = [
             ('🟡 浅黄色单元格', '存在数据质量问题（空值、空格等）'),
@@ -611,10 +656,12 @@ class DataCleaningAssistant(QMainWindow):
 
         for label_text, desc in legend_items:
             item_layout = QHBoxLayout()
+            item_layout.setSpacing(8)
             color_label = QLabel(label_text)
-            color_label.setStyleSheet("font-size: 12px;")
+            color_label.setStyleSheet("font-size: 12px; min-width: 100px;")
             desc_label = QLabel(desc)
             desc_label.setStyleSheet("font-size: 11px; color: #757575;")
+            desc_label.setWordWrap(True)
             item_layout.addWidget(color_label)
             item_layout.addWidget(desc_label, stretch=1)
             legend_layout.addLayout(item_layout)
