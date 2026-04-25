@@ -19,17 +19,74 @@ def setup_qt_plugins():
     except ImportError:
         pass
 
+import re
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSplitter, QPushButton, QLabel, QTableWidget, QTableWidgetItem,
     QTableView, QHeaderView, QFileDialog, QMessageBox, QGroupBox, QScrollArea,
-    QFrame, QStatusBar, QSizePolicy, QSpacerItem
+    QFrame, QStatusBar, QSizePolicy, QSpacerItem, QDialog, QFormLayout,
+    QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QLineEdit, QDialogButtonBox
 )
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, QSize
 from PySide6.QtGui import (
     QFont, QColor, QBrush, QIcon, QPixmap, QPainter,
     QPen, QLinearGradient
 )
+
+
+class ValidationRule:
+    def __init__(self):
+        self.not_empty = False
+        self.numeric_range = None
+        self.email_format = False
+        self.text_length = None
+        self.custom_pattern = None
+
+    def validate(self, value) -> List[str]:
+        issues = []
+        
+        if self.not_empty:
+            if pd.isna(value) or value == '' or (isinstance(value, str) and value.strip() == ''):
+                issues.append('不能为空')
+        
+        if pd.isna(value) or value == '':
+            return issues
+        
+        if self.email_format:
+            if isinstance(value, str):
+                email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+                if not re.match(email_pattern, value.strip()):
+                    issues.append('邮箱格式错误')
+        
+        if self.numeric_range is not None:
+            try:
+                num_val = float(value)
+                min_val, max_val = self.numeric_range
+                if min_val is not None and num_val < min_val:
+                    issues.append(f'数值小于最小值 {min_val}')
+                if max_val is not None and num_val > max_val:
+                    issues.append(f'数值大于最大值 {max_val}')
+            except (ValueError, TypeError):
+                issues.append('非数值类型')
+        
+        if self.text_length is not None:
+            if isinstance(value, str):
+                min_len, max_len = self.text_length
+                text_len = len(value.strip())
+                if min_len is not None and text_len < min_len:
+                    issues.append(f'文本长度小于最小值 {min_len}')
+                if max_len is not None and text_len > max_len:
+                    issues.append(f'文本长度大于最大值 {max_len}')
+        
+        if self.custom_pattern is not None:
+            if isinstance(value, str):
+                try:
+                    if not re.match(self.custom_pattern, value):
+                        issues.append('不匹配自定义模式')
+                except re.error:
+                    pass
+        
+        return issues
 
 
 class DataFrameModel(QAbstractTableModel):
@@ -40,7 +97,13 @@ class DataFrameModel(QAbstractTableModel):
         self._highlight_cells: Set[Tuple[int, int]] = set()
         self._highlight_rows: Set[int] = set()
         self._cell_tags: Dict[Tuple[int, int], str] = {}
+        self._custom_rules: Dict[str, ValidationRule] = {}
         self._analyze_issues()
+
+    def set_custom_rules(self, rules: Dict[str, ValidationRule]):
+        self._custom_rules = rules
+        self._analyze_issues()
+        self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount()-1, self.columnCount()-1))
 
     def _analyze_issues(self):
         self._highlight_cells.clear()
@@ -93,6 +156,15 @@ class DataFrameModel(QAbstractTableModel):
                             issues.append('金额异常')
                     except (ValueError, TypeError):
                         pass
+
+                if col_name in self._custom_rules:
+                    rule = self._custom_rules[col_name]
+                    custom_issues = rule.validate(value)
+                    for issue in custom_issues:
+                        if issue not in issues:
+                            issues.append(issue)
+                    if custom_issues:
+                        self._highlight_cells.add(cell_key)
 
                 if issues:
                     self._cell_tags[cell_key] = '、'.join(issues)
@@ -160,6 +232,207 @@ class DataFrameModel(QAbstractTableModel):
     def get_dataframe(self) -> pd.DataFrame:
         return self._df.copy()
 
+    def get_highlight_info(self) -> Dict[str, Any]:
+        return {
+            'highlight_cells': self._highlight_cells.copy(),
+            'highlight_rows': self._highlight_rows.copy(),
+            'cell_tags': self._cell_tags.copy()
+        }
+
+
+class RuleSettingsDialog(QDialog):
+    def __init__(self, columns: List[str], existing_rules: Optional[Dict[str, ValidationRule]] = None, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle('自定义质检规则设置')
+        self.setMinimumSize(600, 500)
+        self._columns = columns
+        self._existing_rules = existing_rules or {}
+        self._current_rules: Dict[str, ValidationRule] = {}
+        
+        for col in columns:
+            if col in self._existing_rules:
+                self._current_rules[col] = self._copy_rule(self._existing_rules[col])
+            else:
+                self._current_rules[col] = ValidationRule()
+        
+        self._setup_ui()
+
+    def _copy_rule(self, rule: ValidationRule) -> ValidationRule:
+        new_rule = ValidationRule()
+        new_rule.not_empty = rule.not_empty
+        new_rule.email_format = rule.email_format
+        new_rule.numeric_range = rule.numeric_range
+        new_rule.text_length = rule.text_length
+        new_rule.custom_pattern = rule.custom_pattern
+        return new_rule
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(16)
+        layout.setContentsMargins(20, 20, 20, 20)
+
+        header = QLabel('按列设置质检规则')
+        header.setStyleSheet('font-size: 16px; font-weight: bold; color: #212121;')
+        layout.addWidget(header)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet('QScrollArea { border: 1px solid #E0E0E0; border-radius: 6px; }')
+        
+        scroll_content = QWidget()
+        scroll_layout = QVBoxLayout(scroll_content)
+        scroll_layout.setSpacing(12)
+
+        self._rule_widgets: Dict[str, Dict] = {}
+
+        for col in self._columns:
+            col_group = QGroupBox(f'列: {col}')
+            col_group.setStyleSheet('''
+                QGroupBox {
+                    font-weight: bold;
+                    border: 1px solid #BDBDBD;
+                    border-radius: 6px;
+                    margin-top: 12px;
+                    padding-top: 10px;
+                }
+                QGroupBox::title {
+                    subcontrol-origin: margin;
+                    left: 10px;
+                    padding: 0 5px;
+                }
+            ''')
+            
+            form_layout = QFormLayout(col_group)
+            form_layout.setSpacing(8)
+            
+            current_rule = self._current_rules[col]
+            self._rule_widgets[col] = {}
+
+            not_empty_cb = QCheckBox('不能为空')
+            not_empty_cb.setChecked(current_rule.not_empty)
+            form_layout.addRow(not_empty_cb)
+            self._rule_widgets[col]['not_empty'] = not_empty_cb
+
+            email_cb = QCheckBox('邮箱格式验证')
+            email_cb.setChecked(current_rule.email_format)
+            form_layout.addRow(email_cb)
+            self._rule_widgets[col]['email'] = email_cb
+
+            numeric_group = QWidget()
+            numeric_layout = QHBoxLayout(numeric_group)
+            numeric_layout.setContentsMargins(0, 0, 0, 0)
+            
+            numeric_cb = QCheckBox('数值范围:')
+            numeric_layout.addWidget(numeric_cb)
+            
+            min_spin = QDoubleSpinBox()
+            min_spin.setRange(-1000000, 1000000)
+            min_spin.setValue(0 if current_rule.numeric_range and current_rule.numeric_range[0] is None else current_rule.numeric_range[0] if current_rule.numeric_range else 0)
+            min_spin.setEnabled(False)
+            numeric_layout.addWidget(QLabel('最小值:'))
+            numeric_layout.addWidget(min_spin)
+            
+            max_spin = QDoubleSpinBox()
+            max_spin.setRange(-1000000, 1000000)
+            max_spin.setValue(100 if current_rule.numeric_range and current_rule.numeric_range[1] is None else current_rule.numeric_range[1] if current_rule.numeric_range else 100)
+            max_spin.setEnabled(False)
+            numeric_layout.addWidget(QLabel('最大值:'))
+            numeric_layout.addWidget(max_spin)
+            
+            numeric_layout.addStretch()
+            
+            form_layout.addRow(numeric_group)
+            self._rule_widgets[col]['numeric_cb'] = numeric_cb
+            self._rule_widgets[col]['numeric_min'] = min_spin
+            self._rule_widgets[col]['numeric_max'] = max_spin
+
+            def toggle_numeric(checked, min_spin=min_spin, max_spin=max_spin):
+                min_spin.setEnabled(checked)
+                max_spin.setEnabled(checked)
+            
+            numeric_cb.toggled.connect(toggle_numeric)
+            if current_rule.numeric_range is not None:
+                numeric_cb.setChecked(True)
+
+            text_group = QWidget()
+            text_layout = QHBoxLayout(text_group)
+            text_layout.setContentsMargins(0, 0, 0, 0)
+            
+            text_cb = QCheckBox('文本长度:')
+            text_layout.addWidget(text_cb)
+            
+            min_len_spin = QSpinBox()
+            min_len_spin.setRange(0, 10000)
+            min_len_spin.setValue(0 if current_rule.text_length and current_rule.text_length[0] is None else current_rule.text_length[0] if current_rule.text_length else 0)
+            min_len_spin.setEnabled(False)
+            text_layout.addWidget(QLabel('最小长度:'))
+            text_layout.addWidget(min_len_spin)
+            
+            max_len_spin = QSpinBox()
+            max_len_spin.setRange(0, 10000)
+            max_len_spin.setValue(100 if current_rule.text_length and current_rule.text_length[1] is None else current_rule.text_length[1] if current_rule.text_length else 100)
+            max_len_spin.setEnabled(False)
+            text_layout.addWidget(QLabel('最大长度:'))
+            text_layout.addWidget(max_len_spin)
+            
+            text_layout.addStretch()
+            
+            form_layout.addRow(text_group)
+            self._rule_widgets[col]['text_cb'] = text_cb
+            self._rule_widgets[col]['text_min'] = min_len_spin
+            self._rule_widgets[col]['text_max'] = max_len_spin
+
+            def toggle_text(checked, min_spin=min_len_spin, max_spin=max_len_spin):
+                min_spin.setEnabled(checked)
+                max_spin.setEnabled(checked)
+            
+            text_cb.toggled.connect(toggle_text)
+            if current_rule.text_length is not None:
+                text_cb.setChecked(True)
+
+            scroll_layout.addWidget(col_group)
+
+        scroll_layout.addStretch()
+        scroll.setWidget(scroll_content)
+        layout.addWidget(scroll, stretch=1)
+
+        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Reset)
+        button_box.accepted.connect(self._accept)
+        button_box.rejected.connect(self.reject)
+        button_box.button(QDialogButtonBox.Reset).clicked.connect(self._reset_rules)
+        layout.addWidget(button_box)
+
+    def _reset_rules(self):
+        for col in self._columns:
+            self._rule_widgets[col]['not_empty'].setChecked(False)
+            self._rule_widgets[col]['email'].setChecked(False)
+            self._rule_widgets[col]['numeric_cb'].setChecked(False)
+            self._rule_widgets[col]['text_cb'].setChecked(False)
+
+    def _accept(self):
+        for col in self._columns:
+            rule = ValidationRule()
+            rule.not_empty = self._rule_widgets[col]['not_empty'].isChecked()
+            rule.email_format = self._rule_widgets[col]['email'].isChecked()
+            
+            if self._rule_widgets[col]['numeric_cb'].isChecked():
+                min_val = self._rule_widgets[col]['numeric_min'].value()
+                max_val = self._rule_widgets[col]['numeric_max'].value()
+                rule.numeric_range = (min_val, max_val)
+            
+            if self._rule_widgets[col]['text_cb'].isChecked():
+                min_len = self._rule_widgets[col]['text_min'].value()
+                max_len = self._rule_widgets[col]['text_max'].value()
+                rule.text_length = (min_len, max_len)
+            
+            self._current_rules[col] = rule
+        
+        self.accept()
+
+    def get_rules(self) -> Dict[str, ValidationRule]:
+        return {col: rule for col, rule in self._current_rules.items() 
+                if rule.not_empty or rule.email_format or rule.numeric_range is not None or rule.text_length is not None}
+
 
 class StyledCard(QFrame):
     def __init__(self, title: str, parent: Optional[QWidget] = None):
@@ -199,6 +472,7 @@ class StatCard(QFrame):
     def __init__(self, label: str, value: str = '0', color: str = '#2196F3', parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setFrameShape(QFrame.StyledPanel)
+        self._color = color
         self.setStyleSheet(f"""
             StatCard {{
                 background-color: #FAFAFA;
@@ -207,30 +481,37 @@ class StatCard(QFrame):
                 border-left: 4px solid {color};
             }}
         """)
-        self.setMinimumHeight(60)
+        self.setMinimumHeight(55)
+        self.setMinimumWidth(160)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(4)
+        layout.setSpacing(10)
 
         self._value_label = QLabel(value)
         self._value_label.setStyleSheet(f"""
             QLabel {{
-                font-size: 20px;
+                font-size: 22px;
                 font-weight: bold;
                 color: {color};
             }}
         """)
+        self._value_label.setAlignment(Qt.AlignCenter)
+        self._value_label.setMinimumWidth(50)
         layout.addWidget(self._value_label)
 
         self._label = QLabel(label)
         self._label.setStyleSheet("""
             QLabel {
                 font-size: 12px;
-                color: #757575;
+                font-weight: 600;
+                color: #424242;
             }
         """)
-        layout.addWidget(self._label)
+        self._label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._label.setWordWrap(True)
+        layout.addWidget(self._label, stretch=1)
 
     def set_value(self, value: str):
         self._value_label.setText(value)
@@ -341,12 +622,17 @@ class DataCleaningAssistant(QMainWindow):
         super().__init__()
         self._df: Optional[pd.DataFrame] = None
         self._original_df: Optional[pd.DataFrame] = None
+        self._display_df: Optional[pd.DataFrame] = None
         self._last_operation: str = ''
         self._operation_history: List[Dict] = []
+        self._undo_stack: List[pd.DataFrame] = []
+        self._redo_stack: List[pd.DataFrame] = []
+        self._custom_rules: Dict[str, ValidationRule] = {}
+        self._current_filter: Optional[str] = None
 
         self.setWindowTitle('脏数据清洗助手')
-        self.setMinimumSize(1400, 850)
-        self.resize(1600, 900)
+        self.setMinimumSize(1400, 900)
+        self.resize(1600, 950)
 
         self._setup_ui()
         self._connect_signals()
@@ -379,7 +665,7 @@ class DataCleaningAssistant(QMainWindow):
         right_panel = self._create_right_panel()
         content_splitter.addWidget(right_panel)
 
-        content_splitter.setSizes([300, 700, 350])
+        content_splitter.setSizes([300, 650, 420])
         main_layout.addWidget(content_splitter, stretch=1)
 
         bottom_panel = self._create_bottom_panel()
@@ -415,6 +701,20 @@ class DataCleaningAssistant(QMainWindow):
 
         layout.addStretch()
 
+        self._btn_undo = CleaningButton('↩️ 撤销')
+        self._btn_undo.setMinimumWidth(80)
+        self._btn_undo.setEnabled(False)
+        layout.addWidget(self._btn_undo)
+
+        self._btn_redo = CleaningButton('↪️ 重做')
+        self._btn_redo.setMinimumWidth(80)
+        self._btn_redo.setEnabled(False)
+        layout.addWidget(self._btn_redo)
+
+        self._btn_rules = CleaningButton('⚙️ 质检规则')
+        self._btn_rules.setMinimumWidth(100)
+        layout.addWidget(self._btn_rules)
+
         self._btn_import = CleaningButton('📁 导入 CSV', primary=True)
         self._btn_import.setMinimumWidth(120)
         layout.addWidget(self._btn_import)
@@ -422,6 +722,10 @@ class DataCleaningAssistant(QMainWindow):
         self._btn_export = CleaningButton('💾 导出 CSV')
         self._btn_export.setMinimumWidth(120)
         layout.addWidget(self._btn_export)
+
+        self._btn_export_report = CleaningButton('📄 导出报告')
+        self._btn_export_report.setMinimumWidth(100)
+        layout.addWidget(self._btn_export_report)
 
         return header
 
@@ -485,6 +789,38 @@ class DataCleaningAssistant(QMainWindow):
         layout.setSpacing(16)
 
         data_card = StyledCard('📊 数据预览')
+
+        filter_layout = QHBoxLayout()
+        filter_label = QLabel('问题数据筛选:')
+        filter_label.setStyleSheet('font-size: 12px; font-weight: bold; color: #424242;')
+        filter_layout.addWidget(filter_label)
+
+        self._btn_filter_all = CleaningButton('🔍 全部数据')
+        self._btn_filter_all.setMinimumWidth(90)
+        self._btn_filter_all.setEnabled(False)
+        filter_layout.addWidget(self._btn_filter_all)
+
+        self._btn_filter_missing = CleaningButton('⚠️ 缺失值')
+        self._btn_filter_missing.setMinimumWidth(80)
+        self._btn_filter_missing.setEnabled(False)
+        filter_layout.addWidget(self._btn_filter_missing)
+
+        self._btn_filter_duplicates = CleaningButton('🔄 重复行')
+        self._btn_filter_duplicates.setMinimumWidth(80)
+        self._btn_filter_duplicates.setEnabled(False)
+        filter_layout.addWidget(self._btn_filter_duplicates)
+
+        self._btn_filter_anomalies = CleaningButton('❌ 异常值')
+        self._btn_filter_anomalies.setMinimumWidth(80)
+        self._btn_filter_anomalies.setEnabled(False)
+        filter_layout.addWidget(self._btn_filter_anomalies)
+
+        self._filter_status_label = QLabel('当前显示: 全部数据')
+        self._filter_status_label.setStyleSheet('font-size: 11px; color: #757575; padding-left: 10px;')
+        filter_layout.addWidget(self._filter_status_label)
+
+        filter_layout.addStretch()
+        data_card.add_layout(filter_layout)
 
         self._table = QTableView()
         self._table.setAlternatingRowColors(True)
@@ -551,16 +887,46 @@ class DataCleaningAssistant(QMainWindow):
         return panel
 
     def _create_right_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll_area.setMinimumWidth(380)
+        scroll_area.setStyleSheet("""
+            QScrollArea {
+                border: none;
+                background-color: transparent;
+            }
+            QScrollBar:vertical {
+                background-color: #F5F5F5;
+                width: 10px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #BDBDBD;
+                border-radius: 5px;
+                min-height: 30px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background-color: #9E9E9E;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+        content_widget = QWidget()
+        content_widget.setStyleSheet("background-color: transparent;")
+        layout = QVBoxLayout(content_widget)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(12)
 
         overview_card = StyledCard('📈 数据概况')
         overview_layout = QVBoxLayout()
         overview_layout.setSpacing(8)
 
         row1_layout = QHBoxLayout()
+        row1_layout.setSpacing(8)
         self._stat_rows = StatCard('总行数', '0', '#2196F3')
         self._stat_cols = StatCard('总列数', '0', '#4CAF50')
         row1_layout.addWidget(self._stat_rows)
@@ -568,6 +934,7 @@ class DataCleaningAssistant(QMainWindow):
         overview_layout.addLayout(row1_layout)
 
         row2_layout = QHBoxLayout()
+        row2_layout.setSpacing(8)
         self._stat_missing = StatCard('缺失值数量', '0', '#FF5722')
         self._stat_duplicates = StatCard('重复行数量', '0', '#FF9800')
         row2_layout.addWidget(self._stat_missing)
@@ -587,9 +954,12 @@ class DataCleaningAssistant(QMainWindow):
                 font-size: 11px;
                 color: #616161;
                 line-height: 1.6;
+                padding: 4px;
             }
         """)
         self._detail_text.setWordWrap(True)
+        self._detail_text.setMinimumHeight(60)
+        self._detail_text.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         detail_card.add_widget(self._detail_text)
         layout.addWidget(detail_card)
 
@@ -603,18 +973,20 @@ class DataCleaningAssistant(QMainWindow):
         legend_layout.setSpacing(6)
 
         legend_items = [
-            ('🟡 浅黄色单元格', '存在数据质量问题（空值、空格等）'),
-            ('🔴 红色文字', '异常值（负金额、超龄、超分等）'),
-            ('🌸 浅粉色行', '重复数据行'),
-            ('💡 鼠标悬停', '查看具体问题描述')
+            ('🟡 浅黄色', '空值、空格等问题'),
+            ('🔴 红色', '异常值（负金额、超龄等）'),
+            ('🌸 浅粉', '重复数据行'),
+            ('💡 悬停', '查看具体描述')
         ]
 
         for label_text, desc in legend_items:
             item_layout = QHBoxLayout()
+            item_layout.setSpacing(6)
             color_label = QLabel(label_text)
-            color_label.setStyleSheet("font-size: 12px;")
+            color_label.setStyleSheet("font-size: 11px; min-width: 70px;")
             desc_label = QLabel(desc)
-            desc_label.setStyleSheet("font-size: 11px; color: #757575;")
+            desc_label.setStyleSheet("font-size: 10px; color: #757575;")
+            desc_label.setWordWrap(True)
             item_layout.addWidget(color_label)
             item_layout.addWidget(desc_label, stretch=1)
             legend_layout.addLayout(item_layout)
@@ -624,7 +996,8 @@ class DataCleaningAssistant(QMainWindow):
 
         layout.addStretch()
 
-        return panel
+        scroll_area.setWidget(content_widget)
+        return scroll_area
 
     def _create_bottom_panel(self) -> QWidget:
         panel = QWidget()
@@ -675,6 +1048,7 @@ class DataCleaningAssistant(QMainWindow):
     def _connect_signals(self):
         self._btn_import.clicked.connect(self._import_csv)
         self._btn_export.clicked.connect(self._export_csv)
+        self._btn_export_report.clicked.connect(self._export_quality_report)
 
         self._btn_dedup.clicked.connect(lambda: self._execute_operation('dedup'))
         self._btn_strip.clicked.connect(lambda: self._execute_operation('strip'))
@@ -683,14 +1057,191 @@ class DataCleaningAssistant(QMainWindow):
         self._btn_fill_na.clicked.connect(lambda: self._execute_operation('fill_na'))
         self._btn_drop_na.clicked.connect(lambda: self._execute_operation('drop_na'))
 
+        self._btn_undo.clicked.connect(self._undo)
+        self._btn_redo.clicked.connect(self._redo)
+        self._btn_rules.clicked.connect(self._open_rule_settings)
+
+        self._btn_filter_all.clicked.connect(lambda: self._filter_data('all'))
+        self._btn_filter_missing.clicked.connect(lambda: self._filter_data('missing'))
+        self._btn_filter_duplicates.clicked.connect(lambda: self._filter_data('duplicates'))
+        self._btn_filter_anomalies.clicked.connect(lambda: self._filter_data('anomalies'))
+
     def _update_ui_state(self, has_data: bool):
         self._btn_export.setEnabled(has_data)
+        self._btn_export_report.setEnabled(has_data)
+        self._btn_rules.setEnabled(has_data)
         self._btn_dedup.setEnabled(has_data)
         self._btn_strip.setEnabled(has_data)
         self._btn_lowercase.setEnabled(has_data)
         self._btn_uppercase.setEnabled(has_data)
         self._btn_fill_na.setEnabled(has_data)
         self._btn_drop_na.setEnabled(has_data)
+
+        self._btn_filter_all.setEnabled(has_data)
+        self._btn_filter_missing.setEnabled(has_data)
+        self._btn_filter_duplicates.setEnabled(has_data)
+        self._btn_filter_anomalies.setEnabled(has_data)
+
+        self._update_undo_redo_buttons()
+
+    def _update_undo_redo_buttons(self):
+        self._btn_undo.setEnabled(len(self._undo_stack) > 0)
+        self._btn_redo.setEnabled(len(self._redo_stack) > 0)
+
+    def _save_state_for_undo(self):
+        if self._df is not None:
+            self._undo_stack.append(self._df.copy())
+            self._redo_stack.clear()
+            if len(self._undo_stack) > 50:
+                self._undo_stack = self._undo_stack[-50:]
+            self._update_undo_redo_buttons()
+
+    def _undo(self):
+        if not self._undo_stack:
+            return
+
+        try:
+            self._log_message('执行撤销操作', 'info')
+            
+            if self._df is not None:
+                self._redo_stack.append(self._df.copy())
+            
+            self._df = self._undo_stack.pop()
+            self._display_df = None
+            self._current_filter = None
+            
+            self._update_table()
+            self._update_stats()
+            self._update_undo_redo_buttons()
+            self._filter_status_label.setText('当前显示: 全部数据')
+            
+            self._log_message('撤销操作完成', 'success')
+            self._status_bar.showMessage('撤销操作完成')
+
+        except Exception as e:
+            self._log_message(f'撤销操作失败: {str(e)}', 'error')
+            QMessageBox.critical(self, '操作错误', f'撤销操作时发生错误:\n{str(e)}')
+
+    def _redo(self):
+        if not self._redo_stack:
+            return
+
+        try:
+            self._log_message('执行重做操作', 'info')
+            
+            if self._df is not None:
+                self._undo_stack.append(self._df.copy())
+            
+            self._df = self._redo_stack.pop()
+            self._display_df = None
+            self._current_filter = None
+            
+            self._update_table()
+            self._update_stats()
+            self._update_undo_redo_buttons()
+            self._filter_status_label.setText('当前显示: 全部数据')
+            
+            self._log_message('重做操作完成', 'success')
+            self._status_bar.showMessage('重做操作完成')
+
+        except Exception as e:
+            self._log_message(f'重做操作失败: {str(e)}', 'error')
+            QMessageBox.critical(self, '操作错误', f'重做操作时发生错误:\n{str(e)}')
+
+    def _open_rule_settings(self):
+        if self._df is None or self._df.empty:
+            return
+
+        try:
+            dialog = RuleSettingsDialog(list(self._df.columns), self._custom_rules, self)
+            if dialog.exec() == QDialog.Accepted:
+                new_rules = dialog.get_rules()
+                self._custom_rules = new_rules
+                
+                model = self._table.model()
+                if isinstance(model, DataFrameModel):
+                    model.set_custom_rules(new_rules)
+                
+                rule_count = len(new_rules)
+                if rule_count > 0:
+                    self._log_message(f'已应用 {rule_count} 个自定义质检规则', 'success')
+                else:
+                    self._log_message('已清除所有自定义质检规则', 'info')
+                
+                self._update_stats()
+                self._status_bar.showMessage(f'已应用 {rule_count} 个自定义规则')
+
+        except Exception as e:
+            self._log_message(f'规则设置失败: {str(e)}', 'error')
+            QMessageBox.critical(self, '操作错误', f'规则设置时发生错误:\n{str(e)}')
+
+    def _filter_data(self, filter_type: str):
+        if self._df is None or self._df.empty:
+            return
+
+        try:
+            self._current_filter = filter_type
+            model = self._table.model()
+            
+            if not isinstance(model, DataFrameModel):
+                return
+
+            highlight_info = model.get_highlight_info()
+            highlight_cells = highlight_info['highlight_cells']
+            highlight_rows = highlight_info['highlight_rows']
+            cell_tags = highlight_info['cell_tags']
+
+            if filter_type == 'all':
+                self._display_df = None
+                self._filter_status_label.setText('当前显示: 全部数据')
+                self._log_message('显示全部数据', 'info')
+            elif filter_type == 'missing':
+                missing_rows = set()
+                for (row, col), tag in cell_tags.items():
+                    if '空值' in tag:
+                        missing_rows.add(row)
+                missing_indices = sorted(missing_rows)
+                
+                if missing_indices:
+                    self._display_df = self._df.iloc[missing_indices].copy()
+                    self._filter_status_label.setText(f'当前显示: 缺失值 ({len(missing_indices)} 行)')
+                    self._log_message(f'筛选出 {len(missing_indices)} 行含缺失值的数据', 'info')
+                else:
+                    self._display_df = pd.DataFrame(columns=self._df.columns)
+                    self._filter_status_label.setText('当前显示: 缺失值 (0 行)')
+                    self._log_message('没有找到含缺失值的数据', 'warning')
+            elif filter_type == 'duplicates':
+                duplicate_indices = sorted(highlight_rows)
+                
+                if duplicate_indices:
+                    self._display_df = self._df.iloc[duplicate_indices].copy()
+                    self._filter_status_label.setText(f'当前显示: 重复行 ({len(duplicate_indices)} 行)')
+                    self._log_message(f'筛选出 {len(duplicate_indices)} 行重复数据', 'info')
+                else:
+                    self._display_df = pd.DataFrame(columns=self._df.columns)
+                    self._filter_status_label.setText('当前显示: 重复行 (0 行)')
+                    self._log_message('没有找到重复数据', 'warning')
+            elif filter_type == 'anomalies':
+                anomaly_rows = set()
+                for (row, col), tag in cell_tags.items():
+                    if '异常' in tag or '小于' in tag or '大于' in tag or '格式错误' in tag or '非数值' in tag or '不能为空' in tag:
+                        anomaly_rows.add(row)
+                anomaly_indices = sorted(anomaly_rows - highlight_rows)
+                
+                if anomaly_indices:
+                    self._display_df = self._df.iloc[anomaly_indices].copy()
+                    self._filter_status_label.setText(f'当前显示: 异常值 ({len(anomaly_indices)} 行)')
+                    self._log_message(f'筛选出 {len(anomaly_indices)} 行含异常值的数据', 'info')
+                else:
+                    self._display_df = pd.DataFrame(columns=self._df.columns)
+                    self._filter_status_label.setText('当前显示: 异常值 (0 行)')
+                    self._log_message('没有找到含异常值的数据', 'warning')
+
+            self._update_table()
+
+        except Exception as e:
+            self._log_message(f'筛选操作失败: {str(e)}', 'error')
+            QMessageBox.critical(self, '操作错误', f'筛选操作时发生错误:\n{str(e)}')
 
     def _log_message(self, message: str, level: str = 'info'):
         timestamp = datetime.now().strftime('%H:%M:%S')
@@ -741,6 +1292,14 @@ class DataCleaningAssistant(QMainWindow):
             self._df = self._df.replace(['', 'NaN', 'nan', 'N/A', 'n/a'], np.nan)
             self._original_df = self._df.copy()
 
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+            self._custom_rules.clear()
+            self._display_df = None
+            self._current_filter = None
+            self._filter_status_label.setText('当前显示: 全部数据')
+            self._operation_history.clear()
+
             self._file_label.setText(f'当前文件: {Path(file_path).name}')
             self._update_table()
             self._update_stats()
@@ -758,10 +1317,13 @@ class DataCleaningAssistant(QMainWindow):
 
     def _update_table(self):
         if self._df is not None:
-            model = DataFrameModel(self._df)
+            display_df = self._display_df if self._display_df is not None else self._df
+            model = DataFrameModel(display_df)
+            if self._custom_rules:
+                model.set_custom_rules(self._custom_rules)
             self._table.setModel(model)
             self._table.horizontalHeader().resizeSections(QHeaderView.ResizeToContents)
-            self._row_count_label.setText(f'行数: {len(self._df)}')
+            self._row_count_label.setText(f'行数: {len(display_df)}')
 
     def _calculate_stats(self) -> Dict[str, Any]:
         if self._df is None or self._df.empty:
@@ -878,9 +1440,6 @@ class DataCleaningAssistant(QMainWindow):
         if self._df is None:
             return
 
-        before_rows = len(self._df)
-        before_df = self._df.copy()
-
         operation_names = {
             'dedup': '删除重复行',
             'strip': '去除文本空格',
@@ -897,6 +1456,10 @@ class DataCleaningAssistant(QMainWindow):
         modified = False
 
         try:
+            self._save_state_for_undo()
+            
+            before_rows = len(self._df)
+
             if operation == 'dedup':
                 duplicates_before = int(self._df.duplicated().sum())
                 if duplicates_before > 0:
@@ -906,6 +1469,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'删除了 {removed} 条重复行'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现重复行'
                     self._log_message(details, 'warning')
                     return
@@ -922,6 +1486,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'处理了 {stripped_count} 个含前后空格的值'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现需要去除空格的值'
                     self._log_message(details, 'warning')
                     return
@@ -938,6 +1503,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'转换了 {converted_count} 个文本为小写'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现需要转换为小写的值'
                     self._log_message(details, 'warning')
                     return
@@ -954,6 +1520,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'转换了 {converted_count} 个文本为大写'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现需要转换为大写的值'
                     self._log_message(details, 'warning')
                     return
@@ -965,6 +1532,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'替换了 {na_count} 个空值为"未知"'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现需要替换的空值'
                     self._log_message(details, 'warning')
                     return
@@ -978,6 +1546,7 @@ class DataCleaningAssistant(QMainWindow):
                     details = f'删除了 {removed} 行含空值的数据'
                     modified = True
                 else:
+                    self._undo_stack.pop()
                     details = '没有发现含空值的行'
                     self._log_message(details, 'warning')
                     return
@@ -990,6 +1559,10 @@ class DataCleaningAssistant(QMainWindow):
                     'after': after_rows,
                     'details': details
                 })
+
+                self._display_df = None
+                self._current_filter = None
+                self._filter_status_label.setText('当前显示: 全部数据')
 
                 self._update_table()
                 self._update_stats()
@@ -1037,6 +1610,196 @@ class DataCleaningAssistant(QMainWindow):
         except Exception as e:
             self._log_message(f'导出失败: {str(e)}', 'error')
             QMessageBox.critical(self, '导出错误', f'无法导出 CSV 文件:\n{str(e)}')
+
+    def _export_quality_report(self):
+        if self._df is None:
+            QMessageBox.warning(self, '警告', '没有数据可导出报告')
+            return
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self,
+            '保存数据质量报告',
+            str(Path.cwd() / 'data_quality_report.txt'),
+            '文本文件 (*.txt);;所有文件 (*.*)'
+        )
+
+        if not file_path:
+            return
+
+        try:
+            self._log_message(f'开始导出数据质量报告: {Path(file_path).name}', 'info')
+
+            report_lines = []
+            report_lines.append('=' * 80)
+            report_lines.append('                        数据质量报告')
+            report_lines.append('=' * 80)
+            report_lines.append('')
+            report_lines.append(f'生成时间: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}')
+            report_lines.append('')
+
+            stats = self._calculate_stats()
+
+            report_lines.append('-' * 80)
+            report_lines.append('一、数据概况')
+            report_lines.append('-' * 80)
+            report_lines.append(f'  总行数: {stats["total_rows"]}')
+            report_lines.append(f'  总列数: {stats["total_cols"]}')
+            report_lines.append(f'  列名: {", ".join(self._df.columns)}')
+            report_lines.append('')
+
+            report_lines.append('-' * 80)
+            report_lines.append('二、数据质量统计')
+            report_lines.append('-' * 80)
+            report_lines.append(f'  缺失值单元格数量: {stats["missing_cells"]}')
+            report_lines.append(f'  含缺失值的行数: {stats["missing_rows"]}')
+            report_lines.append(f'  重复行数量: {stats["duplicate_rows"]}')
+            report_lines.append(f'  异常值数量: {stats["anomalies"]}')
+            report_lines.append('')
+
+            report_lines.append('-' * 80)
+            report_lines.append('三、各列详细统计')
+            report_lines.append('-' * 80)
+            for col in stats['columns']:
+                report_lines.append(f'  【列: {col["name"]}】')
+                if col['missing'] > 0:
+                    report_lines.append(f'    - 缺失值: {col["missing"]} 个')
+                if col['anomalies'] > 0:
+                    report_lines.append(f'    - 异常值: {col["anomalies"]} 个')
+                    for detail in col['details']:
+                        report_lines.append(f'      * {detail}')
+                if col['missing'] == 0 and col['anomalies'] == 0:
+                    report_lines.append(f'    - 状态: 正常')
+                report_lines.append('')
+
+            model = self._table.model()
+            if isinstance(model, DataFrameModel):
+                highlight_info = model.get_highlight_info()
+                cell_tags = highlight_info['cell_tags']
+                highlight_rows = highlight_info['highlight_rows']
+
+                report_lines.append('-' * 80)
+                report_lines.append('四、缺失值明细')
+                report_lines.append('-' * 80)
+                missing_details = []
+                for (row, col), tag in cell_tags.items():
+                    if '空值' in tag:
+                        col_name = self._df.columns[col]
+                        row_num = row + 1
+                        missing_details.append(f'  行 {row_num}, 列 {col_name}: {tag}')
+                if missing_details:
+                    for line in missing_details:
+                        report_lines.append(line)
+                else:
+                    report_lines.append('  无缺失值')
+                report_lines.append('')
+
+                report_lines.append('-' * 80)
+                report_lines.append('五、重复行明细')
+                report_lines.append('-' * 80)
+                if highlight_rows:
+                    duplicate_rows = sorted(highlight_rows)
+                    report_lines.append(f'  重复行号 (从1开始): {", ".join(str(r+1) for r in duplicate_rows)}')
+                    
+                    seen_groups = {}
+                    for row_idx in duplicate_rows:
+                        row_key = tuple(str(v) for v in self._df.iloc[row_idx])
+                        if row_key not in seen_groups:
+                            seen_groups[row_key] = []
+                        seen_groups[row_key].append(row_idx + 1)
+                    
+                    report_lines.append('')
+                    report_lines.append('  重复分组详情:')
+                    for i, (key, rows) in enumerate(seen_groups.items(), 1):
+                        if len(rows) > 1:
+                            report_lines.append(f'    第 {i} 组: 行 {", ".join(map(str, rows))} 重复')
+                else:
+                    report_lines.append('  无重复行')
+                report_lines.append('')
+
+                report_lines.append('-' * 80)
+                report_lines.append('六、异常值明细')
+                report_lines.append('-' * 80)
+                anomaly_details = []
+                for (row, col), tag in cell_tags.items():
+                    if '异常' in tag or '小于' in tag or '大于' in tag or '格式错误' in tag or '非数值' in tag or '不能为空' in tag:
+                        if '空值' not in tag:
+                            col_name = self._df.columns[col]
+                            row_num = row + 1
+                            anomaly_details.append(f'  行 {row_num}, 列 {col_name}: {tag}')
+                if anomaly_details:
+                    for line in anomaly_details:
+                        report_lines.append(line)
+                else:
+                    report_lines.append('  无异常值')
+                report_lines.append('')
+
+            report_lines.append('-' * 80)
+            report_lines.append('七、自定义质检规则')
+            report_lines.append('-' * 80)
+            if self._custom_rules:
+                for col_name, rule in self._custom_rules.items():
+                    report_lines.append(f'  【列: {col_name}】')
+                    if rule.not_empty:
+                        report_lines.append(f'    - 不能为空: 是')
+                    if rule.email_format:
+                        report_lines.append(f'    - 邮箱格式验证: 是')
+                    if rule.numeric_range:
+                        report_lines.append(f'    - 数值范围: {rule.numeric_range[0]} ~ {rule.numeric_range[1]}')
+                    if rule.text_length:
+                        report_lines.append(f'    - 文本长度: {rule.text_length[0]} ~ {rule.text_length[1]}')
+                    report_lines.append('')
+            else:
+                report_lines.append('  未设置自定义质检规则')
+            report_lines.append('')
+
+            report_lines.append('-' * 80)
+            report_lines.append('八、清洗操作历史')
+            report_lines.append('-' * 80)
+            if self._operation_history:
+                operation_names = {
+                    'dedup': '删除重复行',
+                    'strip': '去除文本空格',
+                    'lowercase': '统一转小写',
+                    'uppercase': '统一转大写',
+                    'fill_na': '空值替换为"未知"',
+                    'drop_na': '删除含空值行'
+                }
+                for i, op in enumerate(self._operation_history, 1):
+                    op_name = operation_names.get(op['operation'], op['operation'])
+                    report_lines.append(f'  步骤 {i}: {op_name}')
+                    report_lines.append(f'    - 操作前: {op["before"]} 行')
+                    report_lines.append(f'    - 操作后: {op["after"]} 行')
+                    report_lines.append(f'    - 详情: {op["details"]}')
+                    report_lines.append('')
+            else:
+                report_lines.append('  暂无清洗操作记录')
+            report_lines.append('')
+
+            report_lines.append('-' * 80)
+            report_lines.append('九、最终数据状态')
+            report_lines.append('-' * 80)
+            report_lines.append(f'  当前数据行数: {len(self._df)}')
+            report_lines.append(f'  当前数据列数: {len(self._df.columns)}')
+            report_lines.append(f'  最终缺失值数量: {int(self._df.isna().sum().sum())}')
+            report_lines.append(f'  最终重复行数量: {int(self._df.duplicated().sum())}')
+            report_lines.append('')
+
+            report_lines.append('=' * 80)
+            report_lines.append('                              报告结束')
+            report_lines.append('=' * 80)
+
+            report_content = '\n'.join(report_lines)
+
+            with open(file_path, 'w', encoding='utf-8-sig') as f:
+                f.write(report_content)
+
+            self._log_message(f'数据质量报告导出成功: {file_path}', 'success')
+            self._status_bar.showMessage(f'报告导出成功: {Path(file_path).name}')
+            QMessageBox.information(self, '导出成功', f'数据质量报告已成功导出到:\n{file_path}')
+
+        except Exception as e:
+            self._log_message(f'报告导出失败: {str(e)}', 'error')
+            QMessageBox.critical(self, '导出错误', f'无法导出数据质量报告:\n{str(e)}')
 
 
 def main():
