@@ -1,0 +1,16 @@
+用户ID,用户名,年龄,分数,金额,邮箱,注册日期,状态
+1, alice ,25,85,100.50,ALICE@example.com,2023-01-15,活跃
+2,Bob,30,92,250.00,bob@example.com,2023-02-20,活跃
+3, charlie ,-5,78,150.25,charlie@example.com,2023-03-10,
+4,Diana,45,105,-50.00,diana@example.com,2023-04-05,停用
+5,EVE,28,60,300.75,eve@example.com,,活跃
+6, alice ,25,85,100.50,ALICE@example.com,2023-01-15,活跃
+7, FRANK ,35,95,200.00,frank@example.com,2023-05-20,活跃
+8,Grace,-10,110,-100.50,grace@example.com,2023-06-15,
+9, Henry ,40,72,180.00,henry@example.com,2023-07-01,活跃
+10, IVY ,50,99,500.25,ivy@example.com,2023-07-10,
+11, alice ,25,85,100.50,ALICE@example.com,2023-01-15,活跃
+12,JACK,22,88,120.00,jack@example.com,2023-08-01,活跃
+13, kate ,,65,90.50,kate@example.com,2023-08-15,停用
+14, Leo ,38,102,-25.00,leo@example.com,2023-09-01,
+15,MIA,29,78,250.00,mia@example.com,2023-09-20,活跃
