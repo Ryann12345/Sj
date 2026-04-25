@@ -199,6 +199,7 @@ class StatCard(QFrame):
     def __init__(self, label: str, value: str = '0', color: str = '#2196F3', parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setFrameShape(QFrame.StyledPanel)
+        self._color = color
         self.setStyleSheet(f"""
             StatCard {{
                 background-color: #FAFAFA;
@@ -207,30 +208,37 @@ class StatCard(QFrame):
                 border-left: 4px solid {color};
             }}
         """)
-        self.setMinimumHeight(60)
+        self.setMinimumHeight(55)
+        self.setMinimumWidth(160)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
-        layout.setSpacing(4)
+        layout.setSpacing(10)
 
         self._value_label = QLabel(value)
         self._value_label.setStyleSheet(f"""
             QLabel {{
-                font-size: 20px;
+                font-size: 22px;
                 font-weight: bold;
                 color: {color};
             }}
         """)
+        self._value_label.setAlignment(Qt.AlignCenter)
+        self._value_label.setMinimumWidth(50)
         layout.addWidget(self._value_label)
 
         self._label = QLabel(label)
         self._label.setStyleSheet("""
             QLabel {
                 font-size: 12px;
-                color: #757575;
+                font-weight: 600;
+                color: #424242;
             }
         """)
-        layout.addWidget(self._label)
+        self._label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._label.setWordWrap(True)
+        layout.addWidget(self._label, stretch=1)
 
     def set_value(self, value: str):
         self._value_label.setText(value)
@@ -379,7 +387,7 @@ class DataCleaningAssistant(QMainWindow):
         right_panel = self._create_right_panel()
         content_splitter.addWidget(right_panel)
 
-        content_splitter.setSizes([300, 700, 350])
+        content_splitter.setSizes([300, 650, 420])
         main_layout.addWidget(content_splitter, stretch=1)
 
         bottom_panel = self._create_bottom_panel()
@@ -551,16 +559,46 @@ class DataCleaningAssistant(QMainWindow):
         return panel
 
     def _create_right_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll_area.setMinimumWidth(380)
+        scroll_area.setStyleSheet("""
+            QScrollArea {
+                border: none;
+                background-color: transparent;
+            }
+            QScrollBar:vertical {
+                background-color: #F5F5F5;
+                width: 10px;
+                border-radius: 5px;
+            }
+            QScrollBar::handle:vertical {
+                background-color: #BDBDBD;
+                border-radius: 5px;
+                min-height: 30px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background-color: #9E9E9E;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+        content_widget = QWidget()
+        content_widget.setStyleSheet("background-color: transparent;")
+        layout = QVBoxLayout(content_widget)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(12)
 
         overview_card = StyledCard('📈 数据概况')
         overview_layout = QVBoxLayout()
         overview_layout.setSpacing(8)
 
         row1_layout = QHBoxLayout()
+        row1_layout.setSpacing(8)
         self._stat_rows = StatCard('总行数', '0', '#2196F3')
         self._stat_cols = StatCard('总列数', '0', '#4CAF50')
         row1_layout.addWidget(self._stat_rows)
@@ -568,6 +606,7 @@ class DataCleaningAssistant(QMainWindow):
         overview_layout.addLayout(row1_layout)
 
         row2_layout = QHBoxLayout()
+        row2_layout.setSpacing(8)
         self._stat_missing = StatCard('缺失值数量', '0', '#FF5722')
         self._stat_duplicates = StatCard('重复行数量', '0', '#FF9800')
         row2_layout.addWidget(self._stat_missing)
@@ -587,9 +626,12 @@ class DataCleaningAssistant(QMainWindow):
                 font-size: 11px;
                 color: #616161;
                 line-height: 1.6;
+                padding: 4px;
             }
         """)
         self._detail_text.setWordWrap(True)
+        self._detail_text.setMinimumHeight(60)
+        self._detail_text.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         detail_card.add_widget(self._detail_text)
         layout.addWidget(detail_card)
 
@@ -603,18 +645,20 @@ class DataCleaningAssistant(QMainWindow):
         legend_layout.setSpacing(6)
 
         legend_items = [
-            ('🟡 浅黄色单元格', '存在数据质量问题（空值、空格等）'),
-            ('🔴 红色文字', '异常值（负金额、超龄、超分等）'),
-            ('🌸 浅粉色行', '重复数据行'),
-            ('💡 鼠标悬停', '查看具体问题描述')
+            ('🟡 浅黄色', '空值、空格等问题'),
+            ('🔴 红色', '异常值（负金额、超龄等）'),
+            ('🌸 浅粉', '重复数据行'),
+            ('💡 悬停', '查看具体描述')
         ]
 
         for label_text, desc in legend_items:
             item_layout = QHBoxLayout()
+            item_layout.setSpacing(6)
             color_label = QLabel(label_text)
-            color_label.setStyleSheet("font-size: 12px;")
+            color_label.setStyleSheet("font-size: 11px; min-width: 70px;")
             desc_label = QLabel(desc)
-            desc_label.setStyleSheet("font-size: 11px; color: #757575;")
+            desc_label.setStyleSheet("font-size: 10px; color: #757575;")
+            desc_label.setWordWrap(True)
             item_layout.addWidget(color_label)
             item_layout.addWidget(desc_label, stretch=1)
             legend_layout.addLayout(item_layout)
@@ -624,7 +668,8 @@ class DataCleaningAssistant(QMainWindow):
 
         layout.addStretch()
 
-        return panel
+        scroll_area.setWidget(content_widget)
+        return scroll_area
 
     def _create_bottom_panel(self) -> QWidget:
         panel = QWidget()
